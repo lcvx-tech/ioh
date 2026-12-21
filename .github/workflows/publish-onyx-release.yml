@@ -1,0 +1,75 @@
+name: Publish ONYX Windows Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/publish-onyx-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the uploaded Windows build from the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p staging
+          gh release download fll --repo lcvx-tech/ioh \
+            --pattern "ONYX-PS5-Transfer-Windows-Build-Kit-FIXED.zip" \
+            --dir staging
+
+      - name: Verify the exact asset before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="staging/ONYX-PS5-Transfer-Windows-Build-Kit-FIXED.zip"
+          test -s "$asset"
+          expected="b2bb2711f7cfa8b0d540481d0f69aa5cb5f2f7bead18c377caca00071284639c"
+          actual="$(sha256sum "$asset" | awk '{print $1}')"
+          echo "Asset SHA-256: $actual"
+          test "$actual" = "$expected"
+          python - "$asset" <<'PY'
+          import sys, zipfile
+          p = sys.argv[1]
+          with zipfile.ZipFile(p) as z:
+              bad = z.testzip()
+              if bad:
+                  raise SystemExit(f"ZIP CRC validation failed: {bad}")
+              names = z.namelist()
+              print(f"Validated ZIP: {len(names)} entries")
+              print("\n".join(names[:30]))
+          PY
+
+      - name: Create or update the published GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          asset="staging/ONYX-PS5-Transfer-Windows-Build-Kit-FIXED.zip"
+          notes="ONYX PS5 Transfer Studio — Windows build kit.
+
+          Download the ZIP asset below, extract the complete folder, and follow the included installation instructions. Keep the extracted folder structure together.
+
+          The ONYX source project documents the provider responsibilities and current limitations. Live PS5 discovery, pairing, browsing, and transfer must be tested on the target Windows PC with the required providers and console."
+          if gh release view v0.4.0 --repo lcvx-tech/ioh >/dev/null 2>&1; then
+            gh release upload v0.4.0 "$asset" --repo lcvx-tech/ioh --clobber
+            gh release edit v0.4.0 --repo lcvx-tech/ioh \
+              --title "ONYX PS5 Transfer Studio 0.4.0" \
+              --notes "$notes" --draft=false --latest
+          else
+            gh release create v0.4.0 "$asset" --repo lcvx-tech/ioh \
+              --title "ONYX PS5 Transfer Studio 0.4.0" \
+              --notes "$notes" --latest
+          fi
+
+      - name: Verify the release is public and has the Windows ZIP attached
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view v0.4.0 --repo lcvx-tech/ioh \
+            --json isDraft,url,assets \
+            --jq 'if .isDraft then error("Release is still a draft") else .url end, (.assets[].name)'
